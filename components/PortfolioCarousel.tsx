@@ -1,0 +1,287 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { PortfolioItem } from '../types';
+import ImageSlot from './ImageSlot';
+
+interface PortfolioCarouselProps {
+  items: PortfolioItem[];
+  intervalMs?: number;
+}
+
+const TRANSITION_MS = 650;
+
+const getVisibleCount = () => {
+  if (typeof window === 'undefined') return 3;
+  if (window.innerWidth < 768) return 1;
+  if (window.innerWidth < 1024) return 2;
+  return 3;
+};
+
+const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
+  items,
+  intervalMs = 2000,
+}) => {
+  const total = items.length;
+  const [visibleCount, setVisibleCount] = useState<number>(getVisibleCount);
+  const [trackIndex, setTrackIndex] = useState<number>(() => getVisibleCount());
+  const [isTransitioning, setIsTransitioning] = useState<boolean>(true);
+  const [isHovered, setIsHovered] = useState<boolean>(false);
+  const [hoveredSlideIdx, setHoveredSlideIdx] = useState<number | null>(null);
+  const isSnappingRef = useRef<boolean>(false);
+
+  const extendedItems = useMemo(() => {
+    if (total === 0) return [];
+    const headClones = items.slice(0, visibleCount);
+    const tailClones = items.slice(-visibleCount);
+    return [...tailClones, ...items, ...headClones];
+  }, [items, total, visibleCount]);
+
+  // Adjust visible slides cleanly on resize
+  useEffect(() => {
+    const handleResize = () => {
+      const nextCount = getVisibleCount();
+      setVisibleCount((prevCount) => {
+        if (prevCount === nextCount) return prevCount;
+        setIsTransitioning(false);
+        setTrackIndex((prevTrack) => {
+          const currentReal = ((prevTrack - prevCount) % total + total) % total;
+          return nextCount + currentReal;
+        });
+        return nextCount;
+      });
+    };
+
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [total]);
+
+  // Re-enable smooth CSS transitions after an instant wrap snap
+  useEffect(() => {
+    if (isTransitioning) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        setIsTransitioning(true);
+        isSnappingRef.current = false;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [isTransitioning]);
+
+  // Seamless infinite wrap when reaching cloned boundaries
+  useEffect(() => {
+    if (total === 0) return;
+
+    if (trackIndex >= visibleCount + total) {
+      isSnappingRef.current = true;
+      const timer = window.setTimeout(() => {
+        setIsTransitioning(false);
+        setTrackIndex(visibleCount + (trackIndex - (visibleCount + total)));
+      }, TRANSITION_MS);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (trackIndex < visibleCount) {
+      isSnappingRef.current = true;
+      const timer = window.setTimeout(() => {
+        setIsTransitioning(false);
+        setTrackIndex(visibleCount + total - (visibleCount - trackIndex));
+      }, TRANSITION_MS);
+      return () => window.clearTimeout(timer);
+    }
+  }, [trackIndex, total, visibleCount]);
+
+  const stepNext = useCallback(() => {
+    if (isSnappingRef.current || total === 0) return;
+    setHoveredSlideIdx(null);
+    setIsTransitioning(true);
+    setTrackIndex((prev) => prev + 1);
+  }, [total]);
+
+  const stepPrev = useCallback(() => {
+    if (isSnappingRef.current || total === 0) return;
+    setHoveredSlideIdx(null);
+    setIsTransitioning(true);
+    setTrackIndex((prev) => prev - 1);
+  }, [total]);
+
+  // Automated 2-second advance (pauses on hover or hidden tab)
+  useEffect(() => {
+    if (isHovered || total === 0) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !isSnappingRef.current) {
+        setIsTransitioning(true);
+        setTrackIndex((prev) => prev + 1);
+      }
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [isHovered, intervalMs, total]);
+
+  const activeIndex = total > 0 ? ((trackIndex - visibleCount) % total + total) % total : 0;
+  const progressPercent = total > 0 ? ((activeIndex + 1) / total) * 100 : 0;
+  const selectedItem = hoveredSlideIdx !== null ? extendedItems[hoveredSlideIdx] ?? null : null;
+  const hasActiveHover = selectedItem !== null;
+
+  if (total === 0) return null;
+
+  return (
+    <div
+      className="relative"
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => {
+        setIsHovered(false);
+        setHoveredSlideIdx(null);
+      }}
+    >
+      {/* Interactive Carousel Stage */}
+      <div
+        className="relative py-16 -my-16"
+        onMouseLeave={() => setHoveredSlideIdx(null)}
+      >
+        {/* Ambient Emerald-Green Silhouette / Chillout Glow Backdrop */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute -inset-x-12 -inset-y-10 rounded-xl transition-all duration-700 ease-out z-0 ${
+            hasActiveHover ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
+          }`}
+          style={{
+            background:
+              'radial-gradient(ellipse at center, rgba(16, 185, 129, 0.34) 0%, rgba(6, 78, 59, 0.55) 45%, rgba(2, 44, 34, 0.0) 80%)',
+            filter: 'blur(32px)',
+          }}
+        />
+
+        {/* Carousel Track (shrinks into emerald-green silhouettes when any image is hovered) */}
+        <div className="relative z-10 overflow-hidden -mx-3 py-4">
+          <div
+            className={`flex items-center ${isTransitioning ? 'transition-transform duration-[650ms] ease-in-out' : 'transition-none'}`}
+            style={{
+              transform: `translate3d(-${(trackIndex * 100) / visibleCount}%, 0, 0)`,
+            }}
+          >
+            {extendedItems.map((item, idx) => {
+              const isSelected = hoveredSlideIdx === idx;
+
+              return (
+                <div
+                  key={`${item.id}-${idx}`}
+                  data-cursor="view"
+                  className="flex-shrink-0 px-3"
+                  style={{ width: `${100 / visibleCount}%` }}
+                  onMouseEnter={() => setHoveredSlideIdx(idx)}
+                >
+                  <div
+                    className={`relative overflow-hidden w-full aspect-[16/10] rounded-sm cursor-pointer transition-all duration-500 ease-out ${
+                      hasActiveHover
+                        ? isSelected
+                          ? 'scale-[0.82] opacity-25 border border-emerald-500/40 bg-emerald-950'
+                          : 'scale-[0.76] opacity-40 border border-emerald-800/40 bg-emerald-950/90'
+                        : 'scale-100 opacity-100 border border-emerald-800/60 bg-emerald-950/60'
+                    }`}
+                  >
+                    <ImageSlot
+                      src={item.image}
+                      alt={item.title}
+                      placeholderLabel={`PF${String(item.id).padStart(2, '0')}`}
+                      className={`w-full h-full object-cover transition-all duration-700 ease-out grayscale ${
+                        hasActiveHover ? 'brightness-50 blur-[1.5px]' : ''
+                      }`}
+                    />
+
+                    {/* Emerald-Green Silhouette Veil Over Background Cards */}
+                    <div
+                      className={`absolute inset-0 bg-emerald-950/70 mix-blend-multiply transition-opacity duration-500 pointer-events-none ${
+                        hasActiveHover ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                    <div
+                      className={`absolute inset-0 bg-gradient-to-t from-emerald-900/55 via-emerald-950/35 to-emerald-950/45 transition-opacity duration-500 pointer-events-none ${
+                        hasActiveHover ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Enlarged Selected Image Spotlight — 1/4th of Screen (50vw x 50vh on desktop) */}
+        <div
+          className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-40 transition-all duration-500 ease-out ${
+            hasActiveHover
+              ? 'opacity-100 scale-100'
+              : 'opacity-0 scale-90'
+          }`}
+        >
+          {selectedItem && (
+            <div className="relative w-[88vw] h-[36vh] md:w-[50vw] md:h-[50vh] overflow-hidden rounded-sm border border-gold-400/90 bg-emerald-950 shadow-[0_30px_90px_-12px_rgba(16,185,129,0.55),0_0_45px_rgba(197,160,89,0.3)]">
+              <ImageSlot
+                src={selectedItem.image}
+                alt={selectedItem.title}
+                placeholderLabel={`PF${String(selectedItem.id).padStart(2, '0')}`}
+                className="w-full h-full object-cover grayscale-0 scale-[1.03] transition-transform duration-700 ease-out"
+              />
+
+              {/* Event Name & One-Line Description Overlay */}
+              <div className="absolute inset-0 bg-gradient-to-t from-emerald-950 via-emerald-950/70 to-transparent flex flex-col justify-end p-6 md:p-10">
+                <span className="text-[11px] uppercase tracking-[0.35em] text-gold-400 font-bold block mb-2">
+                  Event {String(selectedItem.id).padStart(2, '0')}
+                </span>
+                <h3 className="text-2xl md:text-4xl font-serif font-bold text-white mb-2 leading-tight drop-shadow-md">
+                  {selectedItem.title}
+                </h3>
+                <p className="text-stone-200/95 text-sm md:text-base font-light leading-relaxed max-w-2xl">
+                  {selectedItem.description}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Controls & Progress */}
+      <div className="relative z-10 mt-14 flex items-center justify-between gap-6">
+        <div className="flex items-center gap-4 flex-1 max-w-md">
+          <span className="text-xs font-mono tracking-widest text-gold-400 font-bold tabular-nums">
+            {String(activeIndex + 1).padStart(2, '0')}
+          </span>
+          <div className="h-px flex-1 bg-emerald-900 relative overflow-hidden">
+            <div
+              className="absolute inset-y-0 left-0 bg-gold-500 transition-all duration-500"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+          <span className="text-xs font-mono tracking-widest text-stone-500 tabular-nums">
+            {String(total).padStart(2, '0')}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={stepPrev}
+            aria-label="Previous slide"
+            className="w-11 h-11 border border-emerald-800 flex items-center justify-center text-stone-300 hover:border-gold-500 hover:text-gold-400 hover:bg-emerald-900/40 transition-all duration-300"
+          >
+            <ChevronLeft size={18} />
+          </button>
+          <button
+            type="button"
+            onClick={stepNext}
+            aria-label="Next slide"
+            className="w-11 h-11 border border-emerald-800 flex items-center justify-center text-stone-300 hover:border-gold-500 hover:text-gold-400 hover:bg-emerald-900/40 transition-all duration-300"
+          >
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default PortfolioCarousel;

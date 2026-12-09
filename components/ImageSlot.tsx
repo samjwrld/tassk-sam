@@ -1,0 +1,202 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Image as ImageIcon, User } from 'lucide-react';
+import {
+  getCachedProtectedImage,
+  loadProtectedImage,
+  type ProtectedMediaSource,
+} from '../utils/imagePreloader';
+
+interface ImageSlotProps {
+  src?: string;
+  alt: string;
+  className?: string;
+  placeholderClassName?: string;
+  placeholderLabel?: string;
+  variant?: 'default' | 'avatar' | 'background';
+  priority?: boolean;
+}
+
+function getSourceDimensions(source: ProtectedMediaSource): { width: number; height: number } {
+  if ('naturalWidth' in source) {
+    return { width: source.naturalWidth, height: source.naturalHeight };
+  }
+  return { width: source.width, height: source.height };
+}
+
+const ImageSlot: React.FC<ImageSlotProps> = ({
+  src,
+  alt,
+  className = '',
+  placeholderClassName = '',
+  placeholderLabel,
+  variant = 'default',
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [media, setMedia] = useState<ProtectedMediaSource | null>(() => getCachedProtectedImage(src));
+
+  useEffect(() => {
+    if (!src) {
+      setMedia(null);
+      return;
+    }
+
+    const cached = getCachedProtectedImage(src);
+    if (cached) {
+      setMedia(cached);
+      return;
+    }
+
+    let cancelled = false;
+    setMedia(null);
+    loadProtectedImage(src).then((decoded) => {
+      if (!cancelled) {
+        setMedia(decoded);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [src]);
+
+  const drawMedia = useCallback(() => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!canvas || !container || !media) return;
+
+    const rect = container.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return;
+
+    const { width: imgW, height: imgH } = getSourceDimensions(media);
+    if (imgW < 1 || imgH < 1) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.max(1, Math.round(rect.width * dpr));
+    const targetH = Math.max(1, Math.round(rect.height * dpr));
+
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+
+    // Exact CSS object-cover framing
+    const imgRatio = imgW / imgH;
+    const canvasRatio = targetW / targetH;
+    let sx = 0;
+    let sy = 0;
+    let sw = imgW;
+    let sh = imgH;
+
+    if (imgRatio > canvasRatio) {
+      sw = imgH * canvasRatio;
+      sx = (imgW - sw) / 2;
+    } else {
+      sh = imgW / canvasRatio;
+      sy = (imgH - sh) / 2;
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.drawImage(media, sx, sy, sw, sh, 0, 0, targetW, targetH);
+  }, [media]);
+
+  useEffect(() => {
+    if (!media) return;
+
+    drawMedia();
+
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', drawMedia);
+      return () => window.removeEventListener('resize', drawMedia);
+    }
+
+    const observer = new ResizeObserver(() => {
+      drawMedia();
+    });
+    observer.observe(container);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [media, drawMedia]);
+
+  const preventSave = (e: React.SyntheticEvent) => {
+    e.preventDefault();
+  };
+
+  const showImage = Boolean(src && media);
+
+  return (
+    <div
+      ref={containerRef}
+      data-protected-media="true"
+      onContextMenu={preventSave}
+      onDragStart={preventSave}
+      className="relative w-full h-full select-none overflow-hidden"
+    >
+      {showImage && (
+        <>
+          <canvas
+            ref={canvasRef}
+            role="img"
+            aria-label={alt}
+            onContextMenu={preventSave}
+            onDragStart={preventSave}
+            className={`block select-none pointer-events-none ${className}`}
+          />
+          {/* Transparent shield preventing context menus, drag-save, and mobile long-press save */}
+          <div
+            aria-hidden="true"
+            onContextMenu={preventSave}
+            onDragStart={preventSave}
+            className="absolute inset-0 z-[1] bg-transparent select-none"
+          />
+        </>
+      )}
+
+      {!showImage && variant !== 'background' && (
+        <div
+          aria-label={alt}
+          className={`w-full h-full flex flex-col items-center justify-center gap-2 bg-emerald-950/60 border border-emerald-800/30 select-none ${placeholderClassName}`}
+        >
+          {variant === 'avatar' ? (
+            <>
+              <User className="text-gold-500/45" size={32} strokeWidth={1.25} />
+              {placeholderLabel && (
+                <span className="font-mono text-xs font-bold uppercase tracking-[0.28em] text-gold-400/80">
+                  {placeholderLabel}
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              <ImageIcon className="text-gold-500/35" size={30} strokeWidth={1.25} />
+              {placeholderLabel && (
+                <span className="font-mono text-xs md:text-sm font-bold uppercase tracking-[0.3em] text-gold-400/80 px-3 py-1 border border-gold-500/25 bg-emerald-950/60 rounded-sm">
+                  {placeholderLabel}
+                </span>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {!showImage && variant === 'background' && placeholderLabel && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute bottom-4 right-5 z-20 font-mono text-[11px] font-bold uppercase tracking-[0.3em] text-gold-400/45 border border-gold-500/20 bg-emerald-950/50 px-2.5 py-1 rounded-sm"
+        >
+          {placeholderLabel}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default ImageSlot;
