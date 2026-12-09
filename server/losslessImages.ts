@@ -135,6 +135,47 @@ function stripJpegMetadataLossless(input: Buffer): Buffer | null {
   return null;
 }
 
+async function findByBaseNameRecursive(
+  rootDir: string,
+  targetBaseLower: string,
+  currentDir = rootDir
+): Promise<string | null> {
+  let dirEntries;
+  try {
+    dirEntries = await fs.readdir(currentDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  for (const entry of dirEntries) {
+    if (entry.name.startsWith('.')) continue;
+    const fullPath = path.join(currentDir, entry.name);
+    if (entry.isFile()) {
+      const entryParsed = path.parse(entry.name);
+      if (
+        entryParsed.name.toLowerCase() === targetBaseLower &&
+        SUPPORTED_EXTENSIONS.includes(entryParsed.ext.toLowerCase())
+      ) {
+        return fullPath;
+      }
+    }
+  }
+
+  for (const entry of dirEntries) {
+    if (entry.name.startsWith('.')) continue;
+    if (entry.isDirectory()) {
+      const found = await findByBaseNameRecursive(
+        rootDir,
+        targetBaseLower,
+        path.join(currentDir, entry.name)
+      );
+      if (found) return found;
+    }
+  }
+
+  return null;
+}
+
 async function resolveImageFile(imagesRootDir: string, requestedRelPath: string): Promise<string | null> {
   const normalizedRoot = path.resolve(imagesRootDir);
   const rootWithSep = normalizedRoot.endsWith(path.sep) ? normalizedRoot : `${normalizedRoot}${path.sep}`;
@@ -164,7 +205,7 @@ async function resolveImageFile(imagesRootDir: string, requestedRelPath: string)
     // Fall through to extension-flexible matching
   }
 
-  // 2. Flexible extension & case-insensitive lookup (e.g. HM01.png, hm01.webp, or HM01.JPG matches /images/HM01.jpg)
+  // 2. Flexible extension & case-insensitive lookup in target folder and subfolders of public/images
   const parsed = path.parse(candidatePath);
   for (const ext of SUPPORTED_EXTENSIONS) {
     const altPath = path.join(parsed.dir, `${parsed.name}${ext}`);
@@ -179,24 +220,32 @@ async function resolveImageFile(imagesRootDir: string, requestedRelPath: string)
     }
   }
 
+  const targetBaseLower = parsed.name.toLowerCase();
+  const recursiveMatch = await findByBaseNameRecursive(normalizedRoot, targetBaseLower);
+  if (recursiveMatch && recursiveMatch.startsWith(rootWithSep)) {
+    return recursiveMatch;
+  }
+
+  // 3. Also check public/ root in case user dropped HM01.jpg directly in public/
+  const publicRoot = path.dirname(normalizedRoot);
+  const publicRootWithSep = publicRoot.endsWith(path.sep) ? publicRoot : `${publicRoot}${path.sep}`;
   try {
-    const targetBaseLower = parsed.name.toLowerCase();
-    const dirEntries = await fs.readdir(parsed.dir, { withFileTypes: true });
-    for (const entry of dirEntries) {
+    const publicEntries = await fs.readdir(publicRoot, { withFileTypes: true });
+    for (const entry of publicEntries) {
       if (!entry.isFile()) continue;
       const entryParsed = path.parse(entry.name);
       if (
         entryParsed.name.toLowerCase() === targetBaseLower &&
         SUPPORTED_EXTENSIONS.includes(entryParsed.ext.toLowerCase())
       ) {
-        const matchedPath = path.join(parsed.dir, entry.name);
-        if (matchedPath.startsWith(rootWithSep)) {
+        const matchedPath = path.join(publicRoot, entry.name);
+        if (matchedPath.startsWith(publicRootWithSep)) {
           return matchedPath;
         }
       }
     }
   } catch {
-    // Directory does not exist
+    // Ignore
   }
 
   return null;
@@ -468,9 +517,21 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
     // Block direct browser navigation ("Open Image in New Tab"), unauthorized hotlinking, and direct URL downloads
     const fetchDest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
     const fetchMode = String(req.headers['sec-fetch-mode'] || '').toLowerCase();
-    const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
     const hasAppMediaHeader = req.headers['x-tassk-media'] === '1';
     const isAllowedReferer = isAllowedExternalUrl(req.headers.referer);
+
+    const requestOrigin = req.headers.origin;
+    const requestHost = (req.headers.host || '').toLowerCase();
+    let isForeignOrigin = false;
+    if (requestOrigin) {
+      try {
+        const originHost = new URL(requestOrigin).host.toLowerCase();
+        isForeignOrigin = Boolean(requestHost && originHost !== requestHost && !isAllowedOrigin);
+      } catch {
+        isForeignOrigin = true;
+      }
+    }
+
     const isTrustedExternalSite =
       (isAllowedOrigin || isAllowedReferer) &&
       fetchDest !== 'document' &&
@@ -478,9 +539,9 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
 
     const isSameOriginAppRequest =
       hasAppMediaHeader &&
+      !isForeignOrigin &&
       fetchDest !== 'document' &&
-      fetchMode !== 'navigate' &&
-      (!fetchSite || fetchSite === 'same-origin' || fetchSite === 'same-site');
+      fetchMode !== 'navigate';
 
     if (!isSameOriginAppRequest && !isTrustedExternalSite) {
       res.setHeader('Cache-Control', 'no-store');
@@ -570,7 +631,26 @@ export function createImageManifestHandler(imagesRootDir: string) {
       return;
     }
     const images = await listImagesRecursive(imagesRootDir);
+
+    // Also include any root-level public/ image files matching 2-letter + number codes (e.g. public/HM01.png)
+    const publicRoot = path.dirname(path.resolve(imagesRootDir));
+    try {
+      const rootEntries = await fs.readdir(publicRoot, { withFileTypes: true });
+      for (const entry of rootEntries) {
+        if (!entry.isFile()) continue;
+        const parsed = path.parse(entry.name);
+        if (
+          /^(hm|ld|vr|pf)\d+$/i.test(parsed.name) &&
+          SUPPORTED_EXTENSIONS.includes(parsed.ext.toLowerCase())
+        ) {
+          images.push(`/images/${entry.name}`);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+
     res.setHeader('Cache-Control', 'no-cache');
-    res.json({ images });
+    res.json({ images: Array.from(new Set(images)) });
   };
 }

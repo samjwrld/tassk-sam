@@ -225,14 +225,16 @@ const Home: React.FC = () => {
           {VERTICALS.map((vertical, index) => (
             <div key={vertical.id} className="group relative grid grid-cols-1 lg:grid-cols-2 min-h-[80vh] border-t border-emerald-900/30">
               {/* Image Side */}
-              <div className={`relative overflow-hidden min-h-[320px] lg:min-h-full ${index % 2 === 1 ? 'lg:order-2' : ''}`}>
+              <div className={`relative overflow-hidden h-[360px] lg:h-auto lg:min-h-full ${index % 2 === 1 ? 'lg:order-2' : ''}`}>
                  <div className="absolute inset-0 bg-emerald-950/60 group-hover:bg-emerald-950/20 transition-colors duration-700 z-10 mix-blend-multiply pointer-events-none"></div>
-                 <ImageSlot
-                   src={vertical.image}
-                   alt={vertical.title}
-                   placeholderLabel={`VR${String(index + 1).padStart(2, '0')}`}
-                   className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110 opacity-60 group-hover:opacity-100"
-                 />
+                 <div className="absolute inset-0">
+                   <ImageSlot
+                     src={vertical.image}
+                     alt={vertical.title}
+                     placeholderLabel={`VR${String(index + 1).padStart(2, '0')}`}
+                     className="w-full h-full object-cover transition-transform duration-1000 group-hover:scale-110 opacity-60 group-hover:opacity-100"
+                   />
+                 </div>
                  <div className="absolute inset-0 bg-gradient-to-r from-emerald-950/80 to-transparent lg:hidden z-10 pointer-events-none"></div>
                  <div className="absolute bottom-10 left-10 z-20 lg:hidden">
                     <h3 className="text-3xl font-serif font-bold text-white drop-shadow-md">{vertical.title}</h3>

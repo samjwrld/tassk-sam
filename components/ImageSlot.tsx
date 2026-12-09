@@ -65,22 +65,24 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
     const container = containerRef.current;
     if (!canvas || !container || !media) return;
 
-    const rect = container.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1) return;
-
     const { width: imgW, height: imgH } = getSourceDimensions(media);
     if (imgW < 1 || imgH < 1) return;
 
+    const rect = container.getBoundingClientRect();
+    const cssW = container.clientWidth || Math.round(rect.width) || container.parentElement?.clientWidth || 0;
+    const cssH = container.clientHeight || Math.round(rect.height) || container.parentElement?.clientHeight || 0;
+    if (cssW < 1 || cssH < 1) return;
+
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const targetW = Math.max(1, Math.round(rect.width * dpr));
-    const targetH = Math.max(1, Math.round(rect.height * dpr));
+    const targetW = Math.max(1, Math.round(cssW * dpr));
+    const targetH = Math.max(1, Math.round(cssH * dpr));
 
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
     }
 
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     // Exact CSS object-cover framing
@@ -109,11 +111,15 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
     if (!media) return;
 
     drawMedia();
+    const rafId = requestAnimationFrame(drawMedia);
 
     const container = containerRef.current;
     if (!container || typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', drawMedia);
-      return () => window.removeEventListener('resize', drawMedia);
+      return () => {
+        cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', drawMedia);
+      };
     }
 
     const observer = new ResizeObserver(() => {
@@ -122,6 +128,7 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
     observer.observe(container);
 
     return () => {
+      cancelAnimationFrame(rafId);
       observer.disconnect();
     };
   }, [media, drawMedia]);
@@ -138,7 +145,7 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
       data-protected-media="true"
       onContextMenu={preventSave}
       onDragStart={preventSave}
-      className="relative w-full h-full select-none overflow-hidden"
+      className="relative w-full h-full min-h-[inherit] select-none overflow-hidden"
     >
       {showImage && (
         <>
@@ -148,7 +155,7 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
             aria-label={alt}
             onContextMenu={preventSave}
             onDragStart={preventSave}
-            className={`block select-none pointer-events-none ${className}`}
+            className={`absolute inset-0 block w-full h-full select-none pointer-events-none ${className}`}
           />
           {/* Transparent shield preventing context menus, drag-save, and mobile long-press save */}
           <div
@@ -163,7 +170,7 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
       {!showImage && variant !== 'background' && (
         <div
           aria-label={alt}
-          className={`w-full h-full flex flex-col items-center justify-center gap-2 bg-emerald-950/60 border border-emerald-800/30 select-none ${placeholderClassName}`}
+          className={`w-full h-full min-h-[inherit] flex flex-col items-center justify-center gap-2 bg-emerald-950/60 border border-emerald-800/30 select-none ${placeholderClassName}`}
         >
           {variant === 'avatar' ? (
             <>

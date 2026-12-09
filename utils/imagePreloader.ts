@@ -6,8 +6,9 @@ const MEDIA_CACHE = new Map<string, ProtectedMediaSource>();
 const FAILED_URLS = new Set<string>();
 const IN_FLIGHT = new Map<string, Promise<ProtectedMediaSource | null>>();
 
-function stripExtension(urlPath: string): string {
-  return urlPath.replace(/\.[^/.]+$/, '').toLowerCase();
+function getBaseNameLower(urlPath: string): string {
+  const filename = urlPath.split('/').pop() || urlPath;
+  return filename.replace(/\.[^/.]+$/, '').toLowerCase();
 }
 
 const CONFIGURED_URL_BY_BASE = new Map<string, string>();
@@ -17,9 +18,11 @@ const CONFIGURED_URL_BY_BASE = new Map<string, string>();
   ...PORTFOLIO.map((p) => p.image),
 ].forEach((url) => {
   if (url) {
-    CONFIGURED_URL_BY_BASE.set(stripExtension(url), url);
+    CONFIGURED_URL_BY_BASE.set(getBaseNameLower(url), url);
   }
 });
+
+let hasManifestApi: boolean | null = null;
 
 async function decodeBlobToMedia(blob: Blob): Promise<ProtectedMediaSource | null> {
   if (typeof window !== 'undefined' && typeof window.createImageBitmap === 'function') {
@@ -75,6 +78,25 @@ export function isImagePreloaded(url?: string): boolean {
   return Boolean(url && MEDIA_CACHE.has(url));
 }
 
+async function fetchSingleProtectedBlob(url: string): Promise<Blob | null> {
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: {
+        'X-Tassk-Media': '1',
+        Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*',
+      },
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.startsWith('image/')) return null;
+    return await res.blob();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Fetches a high-resolution lossless image via protected request headers
  * and decodes it in memory without attaching an <img src> URL to the DOM.
@@ -89,27 +111,26 @@ export async function loadProtectedImage(url: string): Promise<ProtectedMediaSou
 
   const promise = (async () => {
     try {
-      const res = await fetch(url, {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers: {
-          'X-Tassk-Media': '1',
-          Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*',
-        },
-      });
+      let blob = await fetchSingleProtectedBlob(url);
 
-      if (!res.ok) {
+      // Static-host fallback: if the Express image resolver isn't running, try alternative extensions
+      if (!blob && hasManifestApi === false) {
+        const dotIdx = url.lastIndexOf('.');
+        const stem = dotIdx > 0 ? url.slice(0, dotIdx) : url;
+        const altExts = ['.png', '.webp', '.jpeg', '.JPG', '.PNG', '.avif'];
+        for (const ext of altExts) {
+          const altUrl = `${stem}${ext}`;
+          if (altUrl === url) continue;
+          blob = await fetchSingleProtectedBlob(altUrl);
+          if (blob) break;
+        }
+      }
+
+      if (!blob) {
         FAILED_URLS.add(url);
         return null;
       }
 
-      const contentType = res.headers.get('content-type') || '';
-      if (!contentType.startsWith('image/')) {
-        FAILED_URLS.add(url);
-        return null;
-      }
-
-      const blob = await res.blob();
       const decoded = await decodeBlobToMedia(blob);
       if (!decoded) {
         FAILED_URLS.add(url);
@@ -148,19 +169,24 @@ export async function preloadSiteImages(options?: {
     const timer = window.setTimeout(() => controller.abort(), 2000);
     const res = await fetch('/api/images/manifest', { signal: controller.signal });
     window.clearTimeout(timer);
-    if (res.ok) {
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      hasManifestApi = true;
       const data = (await res.json()) as { images?: string[] };
       if (Array.isArray(data.images)) {
         urls = Array.from(
           new Set(
             data.images.map(
-              (manifestUrl) => CONFIGURED_URL_BY_BASE.get(stripExtension(manifestUrl)) ?? manifestUrl
+              (manifestUrl) => CONFIGURED_URL_BY_BASE.get(getBaseNameLower(manifestUrl)) ?? manifestUrl
             )
           )
         );
       }
+    } else {
+      hasManifestApi = false;
     }
   } catch {
+    hasManifestApi = false;
     return;
   }
 
