@@ -210,7 +210,7 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
           </div>
         </div>
 
-        {/* Enlarged Selected Image Spotlight — 1/4th of Screen (50vw x 50vh on desktop) */}
+        {/* Enlarged Selected Image Spotlight — Full Clear Unobstructed View */}
         <div
           className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-40 transition-all duration-500 ease-out ${
             hasActiveHover
@@ -219,23 +219,29 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
           }`}
         >
           {selectedItem && (
-            <div className="relative w-[88vw] h-[36vh] md:w-[50vw] md:h-[50vh] overflow-hidden rounded-sm border border-gold-400/90 bg-emerald-950 shadow-[0_30px_90px_-12px_rgba(16,185,129,0.55),0_0_45px_rgba(197,160,89,0.3)]">
-              <ImageSlot
-                src={selectedItem.image}
-                alt={selectedItem.title}
-                placeholderLabel={`PF${String(selectedItem.id).padStart(2, '0')}`}
-                className="w-full h-full object-cover grayscale-0 scale-[1.03] transition-transform duration-700 ease-out"
-              />
+            <div className="relative w-[88vw] md:w-[52vw] max-w-4xl flex flex-col overflow-hidden rounded-sm border border-gold-400/90 bg-[#011c16] shadow-[0_30px_90px_-12px_rgba(16,185,129,0.55),0_0_45px_rgba(197,160,89,0.3)]">
+              {/* Unobstructed Full Image Stage (No Dark Overlay, No Cropping) */}
+              <div className="relative w-full h-[36vh] md:h-[46vh] bg-[#011c16]">
+                <ImageSlot
+                  src={selectedItem.image}
+                  alt={selectedItem.title}
+                  placeholderLabel={`PF${String(selectedItem.id).padStart(2, '0')}`}
+                  fit="contain"
+                  className="w-full h-full grayscale-0"
+                />
+              </div>
 
-              {/* Event Name & One-Line Description Overlay */}
-              <div className="absolute inset-0 bg-gradient-to-t from-emerald-950 via-emerald-950/70 to-transparent flex flex-col justify-end p-6 md:p-10">
-                <span className="text-[11px] uppercase tracking-[0.35em] text-gold-400 font-bold block mb-2">
-                  Event {String(selectedItem.id).padStart(2, '0')}
-                </span>
-                <h3 className="text-2xl md:text-4xl font-serif font-bold text-white mb-2 leading-tight drop-shadow-md">
-                  {selectedItem.title}
-                </h3>
-                <p className="text-stone-200/95 text-sm md:text-base font-light leading-relaxed max-w-2xl">
+              {/* Clean Caption Bar Below the Image */}
+              <div className="bg-emerald-950/95 border-t border-gold-500/25 px-5 py-3.5 md:px-7 md:py-4 flex flex-col gap-1">
+                <div className="flex items-baseline justify-between gap-4 flex-wrap">
+                  <h3 className="text-lg md:text-2xl font-serif font-bold text-white leading-tight">
+                    {selectedItem.title}
+                  </h3>
+                  <span className="text-[10px] uppercase tracking-[0.35em] text-gold-400 font-bold">
+                    Event {String(selectedItem.id).padStart(2, '0')}
+                  </span>
+                </div>
+                <p className="text-stone-300 text-xs md:text-sm font-light leading-relaxed">
                   {selectedItem.description}
                 </p>
               </div>

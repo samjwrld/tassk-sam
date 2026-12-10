@@ -14,6 +14,7 @@ interface ImageSlotProps {
   placeholderLabel?: string;
   variant?: 'default' | 'avatar' | 'background';
   priority?: boolean;
+  fit?: 'cover' | 'contain';
 }
 
 function getSourceDimensions(source: ProtectedMediaSource): { width: number; height: number } {
@@ -30,6 +31,7 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
   placeholderClassName = '',
   placeholderLabel,
   variant = 'default',
+  fit = 'cover',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -85,27 +87,47 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
-    // Exact CSS object-cover framing
-    const imgRatio = imgW / imgH;
-    const canvasRatio = targetW / targetH;
-    let sx = 0;
-    let sy = 0;
-    let sw = imgW;
-    let sh = imgH;
-
-    if (imgRatio > canvasRatio) {
-      sw = imgH * canvasRatio;
-      sx = (imgW - sw) / 2;
-    } else {
-      sh = imgW / canvasRatio;
-      sy = (imgH - sh) / 2;
-    }
-
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.clearRect(0, 0, targetW, targetH);
-    ctx.drawImage(media, sx, sy, sw, sh, 0, 0, targetW, targetH);
-  }, [media]);
+
+    const imgRatio = imgW / imgH;
+    const canvasRatio = targetW / targetH;
+
+    if (fit === 'contain') {
+      // Draw the full image completely uncropped, centered within the frame
+      let dw = targetW;
+      let dh = targetH;
+      let dx = 0;
+      let dy = 0;
+
+      if (imgRatio > canvasRatio) {
+        dh = targetW / imgRatio;
+        dy = (targetH - dh) / 2;
+      } else {
+        dw = targetH * imgRatio;
+        dx = (targetW - dw) / 2;
+      }
+
+      ctx.drawImage(media, 0, 0, imgW, imgH, dx, dy, dw, dh);
+    } else {
+      // Exact CSS object-cover framing (slight upper bias when vertically cropping portraits to preserve faces/heads)
+      let sx = 0;
+      let sy = 0;
+      let sw = imgW;
+      let sh = imgH;
+
+      if (imgRatio > canvasRatio) {
+        sw = imgH * canvasRatio;
+        sx = (imgW - sw) / 2;
+      } else {
+        sh = imgW / canvasRatio;
+        sy = (imgH - sh) * 0.25;
+      }
+
+      ctx.drawImage(media, sx, sy, sw, sh, 0, 0, targetW, targetH);
+    }
+  }, [media, fit]);
 
   useEffect(() => {
     if (!media) return;
