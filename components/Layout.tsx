@@ -22,14 +22,33 @@ export const Layout: React.FC = () => {
     setShowIntro(false);
   }, []);
 
-  // Preload lossless high-resolution site images alongside the initial loading screen
+  // Preload optimized high-resolution site images alongside the initial loading screen
   useEffect(() => {
     let active = true;
-    preloadSiteImages({ timeoutMs: 7500, concurrency: 6 }).finally(() => {
+    const isMobileViewport =
+      (window.matchMedia?.('(pointer: coarse)').matches ?? false) ||
+      window.innerWidth < 768;
+
+    const hardFallback = window.setTimeout(() => {
       if (active) setImagesReady(true);
-    });
+    }, 3000);
+
+    // Yield briefly on mobile so the initial WebGL fluid frames start completely uncontested
+    const startDelay = window.setTimeout(() => {
+      if (!active) return;
+      preloadSiteImages({
+        timeoutMs: 2600,
+        concurrency: isMobileViewport ? 3 : 8,
+      }).finally(() => {
+        window.clearTimeout(hardFallback);
+        if (active) setImagesReady(true);
+      });
+    }, isMobileViewport ? 180 : 0);
+
     return () => {
       active = false;
+      window.clearTimeout(startDelay);
+      window.clearTimeout(hardFallback);
     };
   }, []);
 
@@ -302,12 +321,16 @@ export const Layout: React.FC = () => {
       {/* GLOBAL INTERACTIVE INK FLUID BACKGROUND */}
       <InkFluidBackground isIntroActive={showIntro} />
 
-      {/* SUBTLE OVERLAY TEXTURES & ACCENTS */}
-      <div className="noise-bg"></div>
-      <div 
-        className="global-spotlight" 
-        style={{ '--mouse-x': `${mousePosition.x}px`, '--mouse-y': `${mousePosition.y}px` } as React.CSSProperties}
-      ></div>
+      {/* SUBTLE OVERLAY TEXTURES & ACCENTS (desktop only, mounted after intro so mobile splash stays locked at 60fps) */}
+      {!showIntro && (
+        <>
+          <div className="noise-bg hidden md:block"></div>
+          <div 
+            className="global-spotlight hidden md:block" 
+            style={{ '--mouse-x': `${mousePosition.x}px`, '--mouse-y': `${mousePosition.y}px` } as React.CSSProperties}
+          ></div>
+        </>
+      )}
       
       {/* Vertical Architectural Beams */}
       <div className="fixed inset-0 z-0 overflow-hidden pointer-events-none select-none">

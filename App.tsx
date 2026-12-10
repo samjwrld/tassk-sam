@@ -1,9 +1,9 @@
 import React, { lazy } from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Layout } from './components/Layout';
+import Home from './pages/Home';
 
-// Lazy load pages for transition effects
-const Home = lazy(() => import('./pages/Home'));
+// Lazy load secondary pages
 const About = lazy(() => import('./pages/About'));
 const Verticals = lazy(() => import('./pages/Verticals'));
 const Services = lazy(() => import('./pages/Services'));

@@ -28,7 +28,7 @@ const ALL_CONFIGURED_URLS = [
 async function fetchManifestFrom(endpoint: string): Promise<Map<string, string> | null> {
   try {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 2500);
+    const timer = window.setTimeout(() => controller.abort(), 1200);
     const res = await fetch(endpoint, { signal: controller.signal, cache: 'no-cache' });
     window.clearTimeout(timer);
 
@@ -203,13 +203,14 @@ export async function loadProtectedImage(url: string): Promise<ProtectedMediaSou
 }
 
 function getImagePriorityRank(code: string): number {
-  if (code.startsWith('hm')) return 0;
-  if (code.startsWith('vr')) return 1;
-  if (code.startsWith('ld')) return 2;
+  if (code === 'hm01' || code === 'hm02') return 0;
+  if (code === 'vr01') return 1;
   if (code.startsWith('pf')) {
     const num = parseInt(code.slice(2), 10);
-    return !Number.isNaN(num) && num <= 6 ? 2 : 3;
+    if (!Number.isNaN(num) && num <= 3) return 1;
+    return 3;
   }
+  if (code.startsWith('vr') || code.startsWith('ld')) return 2;
   return 3;
 }
 
@@ -227,45 +228,48 @@ async function runPool(urls: string[], concurrency: number): Promise<void> {
 
 /**
  * Discovers all existing high-resolution site images from the manifest
- * and preloads + decodes priority images WITH the initial loading screen
- * before streaming remaining portfolio slides in the background.
+ * and preloads + decodes first-visible priority images WITH the initial loading screen
+ * while streaming remaining slides immediately in parallel.
  */
 export async function preloadSiteImages(options?: {
   timeoutMs?: number;
   concurrency?: number;
 }): Promise<void> {
-  const timeoutMs = options?.timeoutMs ?? 7500;
-  const concurrency = options?.concurrency ?? 6;
+  const timeoutMs = options?.timeoutMs ?? 2800;
+  const concurrency = options?.concurrency ?? 8;
 
-  const manifest = await ensureManifest();
+  const work = (async () => {
+    const manifest = await ensureManifest();
 
-  let urlsToLoad: string[] = [];
-  if (manifest) {
-    urlsToLoad = Array.from(new Set(manifest.values()));
-  } else {
-    // Fallback only if deployed without both static manifest and API manifest: probe primary slots
-    urlsToLoad = ALL_CONFIGURED_URLS.filter((u) => getImagePriorityRank(getBaseNameLower(u)) <= 2);
-  }
+    let urlsToLoad: string[] = [];
+    if (manifest) {
+      urlsToLoad = Array.from(new Set(manifest.values()));
+    } else {
+      // Fallback only if deployed without manifest: probe only primary home tiles
+      urlsToLoad = ALL_CONFIGURED_URLS.filter((u) => getImagePriorityRank(getBaseNameLower(u)) <= 1);
+    }
 
-  if (urlsToLoad.length === 0) return;
+    if (urlsToLoad.length === 0) return;
 
-  const sorted = [...urlsToLoad].sort(
-    (a, b) => getImagePriorityRank(getBaseNameLower(a)) - getImagePriorityRank(getBaseNameLower(b))
-  );
+    const sorted = [...urlsToLoad].sort(
+      (a, b) => getImagePriorityRank(getBaseNameLower(a)) - getImagePriorityRank(getBaseNameLower(b))
+    );
 
-  const priorityUrls = sorted.filter((u) => getImagePriorityRank(getBaseNameLower(u)) <= 2);
-  const backgroundUrls = sorted.filter((u) => getImagePriorityRank(getBaseNameLower(u)) > 2);
+    const criticalUrls = sorted.filter((u) => getImagePriorityRank(getBaseNameLower(u)) <= 1);
+    const secondaryUrls = sorted.filter((u) => getImagePriorityRank(getBaseNameLower(u)) > 1);
 
-  // Wait for priority images to finish loading & decoding WITH the loading screen (capped safely at timeoutMs)
+    await runPool(criticalUrls, Math.min(6, concurrency));
+
+    if (secondaryUrls.length > 0) {
+      void runPool(secondaryUrls, Math.min(6, concurrency));
+    }
+  })();
+
+  // Single hard outer timeout covering BOTH manifest discovery and priority image loading
   await Promise.race([
-    runPool(priorityUrls, concurrency),
+    work,
     new Promise<void>((resolve) => {
       window.setTimeout(resolve, timeoutMs);
     }),
   ]);
-
-  // Immediately stream any remaining portfolio slides in the background
-  if (backgroundUrls.length > 0) {
-    void runPool(backgroundUrls, Math.min(4, concurrency));
-  }
 }

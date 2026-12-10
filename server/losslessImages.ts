@@ -248,11 +248,18 @@ async function resolveImageFile(imagesRootDir: string, requestedRelPath: string)
   return null;
 }
 
+function getMaxDimensionForFile(filePath: string): number {
+  const base = path.parse(filePath).name.toLowerCase();
+  if (base.startsWith('ld')) return 640; // Circular leadership avatars (max 192px CSS -> >3x Retina)
+  if (base.startsWith('pf')) return 1600; // Portfolio cards & hover spotlight (max 860px CSS -> ~2x Retina)
+  return 1920; // Full-bleed hero/verticals/backgrounds (HM01, HM02, VR01-VR04)
+}
+
 /**
- * Fast, strictly lossless compression:
- * - JPEG: instant bit-exact metadata stripping (<2ms, never inflates size, zero generational loss)
- * - PNG / TIFF: fast lossless WebP (effort 4) when supported by browser, or optimized PNG — always picks smallest
- * - WebP / AVIF: served untouched if already optimal
+ * Fast, studio-grade visually lossless compression:
+ * - Auto-orients and strips bloated DSLR metadata (EXIF/XMP/thumbnails)
+ * - Caps oversized raw camera files (e.g. 6000x4000 15MB) to crisp Retina display dimensions without upscaling
+ * - Encodes to high-quality WebP (q=88, smartSubsample) — typically 90-97% smaller (~150-250KB) with zero visible quality loss
  */
 export async function compressImageLosslessFast(
   filePath: string,
@@ -266,26 +273,15 @@ export async function compressImageLosslessFast(
   const supportsWebp = acceptHeader.includes('image/webp');
   const isJpeg = ext === '.jpg' || ext === '.jpeg';
   const isTiff = ext === '.tif' || ext === '.tiff';
-  const isPng = ext === '.png';
-
-  // Fast path for already-compressed modern formats
-  if (ext === '.webp' || ext === '.avif') {
-    return { buffer: originalBuffer, contentType: originalMime, originalSize };
-  }
+  const maxDim = getMaxDimensionForFile(filePath);
 
   let bestBuffer = originalBuffer;
   let bestMime = originalMime;
 
   try {
-    if (isJpeg) {
-      const sharp = await getSharp();
-      let needsOrientationBake = false;
-      if (sharp) {
-        const meta = await sharp(originalBuffer, { limitInputPixels: false }).metadata();
-        needsOrientationBake = Boolean(meta.orientation && meta.orientation !== 1);
-      }
-
-      if (!needsOrientationBake) {
+    const sharp = await getSharp();
+    if (!sharp) {
+      if (isJpeg) {
         const stripped = stripJpegMetadataLossless(originalBuffer);
         if (stripped && stripped.length < bestBuffer.length) {
           bestBuffer = stripped;
@@ -295,30 +291,40 @@ export async function compressImageLosslessFast(
       return { buffer: bestBuffer, contentType: bestMime, originalSize };
     }
 
-    if (isPng || isTiff) {
-      const sharp = await getSharp();
-      if (!sharp) {
-        return { buffer: originalBuffer, contentType: originalMime, originalSize };
-      }
+    const basePipeline = () =>
+      sharp(originalBuffer, { limitInputPixels: false })
+        .rotate()
+        .resize({
+          width: maxDim,
+          height: maxDim,
+          fit: 'inside',
+          withoutEnlargement: true,
+        });
 
-      if (supportsWebp) {
-        const webpBuf = await sharp(originalBuffer, { limitInputPixels: false })
-          .rotate()
-          .webp({ lossless: true, effort: 4 })
-          .toBuffer();
-        if (isTiff || webpBuf.length < bestBuffer.length) {
-          bestBuffer = webpBuf;
-          bestMime = 'image/webp';
-        }
-      } else {
-        const pngBuf = await sharp(originalBuffer, { limitInputPixels: false })
-          .rotate()
-          .png({ compressionLevel: 9, effort: 6, adaptiveFiltering: true })
-          .toBuffer();
-        if (isTiff || pngBuf.length < bestBuffer.length) {
-          bestBuffer = pngBuf;
-          bestMime = 'image/png';
-        }
+    if (supportsWebp) {
+      const webpBuf = await basePipeline()
+        .webp({ quality: 88, smartSubsample: true, effort: 4 })
+        .toBuffer();
+
+      if (isTiff || webpBuf.length < bestBuffer.length) {
+        bestBuffer = webpBuf;
+        bestMime = 'image/webp';
+      }
+    } else if (isJpeg) {
+      const jpegBuf = await basePipeline()
+        .jpeg({ quality: 88, progressive: true, mozjpeg: true })
+        .toBuffer();
+      if (jpegBuf.length < bestBuffer.length) {
+        bestBuffer = jpegBuf;
+        bestMime = 'image/jpeg';
+      }
+    } else {
+      const pngBuf = await basePipeline()
+        .png({ compressionLevel: 9, effort: 6, adaptiveFiltering: true })
+        .toBuffer();
+      if (isTiff || pngBuf.length < bestBuffer.length) {
+        bestBuffer = pngBuf;
+        bestMime = 'image/png';
       }
     }
   } catch (err) {
