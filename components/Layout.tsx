@@ -25,7 +25,7 @@ export const Layout: React.FC = () => {
   // Preload lossless high-resolution site images alongside the initial loading screen
   useEffect(() => {
     let active = true;
-    preloadSiteImages({ timeoutMs: 5500, concurrency: 6 }).finally(() => {
+    preloadSiteImages({ timeoutMs: 7500, concurrency: 6 }).finally(() => {
       if (active) setImagesReady(true);
     });
     return () => {

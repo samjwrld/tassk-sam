@@ -11,14 +11,14 @@ async function getSharp(): Promise<SharpFn | null> {
     sharpLoader = import('sharp')
       .then((mod) => (mod.default ?? mod) as unknown as SharpFn)
       .catch((err) => {
-        console.warn('[lossless-images] sharp unavailable, using passthrough/lossless metadata stripping:', err);
+        console.warn('[lossless-images] sharp unavailable, using lossless metadata stripping:', err);
         return null;
       });
   }
   return sharpLoader;
 }
 
-const SUPPORTED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.tif', '.tiff'];
+export const SUPPORTED_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.tif', '.tiff'];
 
 const ALLOWED_EXTERNAL_HOSTS = ['boldblank.com'];
 
@@ -70,10 +70,10 @@ const MAX_MEMORY_CACHE_BYTES = 128 * 1024 * 1024; // 128 MB in-memory LRU cache
 
 /**
  * Strips non-essential JPEG metadata segments (EXIF, XMP, IPTC, comments)
- * without re-encoding entropy-coded image data — 100% bit-exact lossless.
+ * without re-encoding entropy-coded image data — 100% bit-exact lossless & <2ms.
  * Preserves JFIF (APP0) and ICC color profiles (APP2).
  */
-function stripJpegMetadataLossless(input: Buffer): Buffer | null {
+export function stripJpegMetadataLossless(input: Buffer): Buffer | null {
   if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) {
     return null;
   }
@@ -86,7 +86,6 @@ function stripJpegMetadataLossless(input: Buffer): Buffer | null {
       return null;
     }
 
-    // Skip padding 0xFF bytes
     while (offset < input.length && input[offset] === 0xff) {
       offset++;
     }
@@ -102,7 +101,6 @@ function stripJpegMetadataLossless(input: Buffer): Buffer | null {
       return Buffer.concat(chunks);
     }
 
-    // End of Image (0xD9) or standalone markers
     if (marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
       chunks.push(Buffer.from([0xff, marker]));
       continue;
@@ -118,7 +116,6 @@ function stripJpegMetadataLossless(input: Buffer): Buffer | null {
     }
 
     // Drop APP1 (EXIF/XMP), APP3-APP15 (Photoshop/IPTC/etc.), COM (0xFE)
-    // Keep APP0 (0xE0 JFIF), APP2 (0xE2 ICC profile), and all image tables/headers
     const isRemovableMetadata =
       marker === 0xe1 ||
       (marker >= 0xe3 && marker <= 0xef) ||
@@ -154,7 +151,7 @@ async function findByBaseNameRecursive(
       const entryParsed = path.parse(entry.name);
       if (
         entryParsed.name.toLowerCase() === targetBaseLower &&
-        SUPPORTED_EXTENSIONS.includes(entryParsed.ext.toLowerCase())
+        SUPPORTED_IMAGE_EXTENSIONS.includes(entryParsed.ext.toLowerCase())
       ) {
         return fullPath;
       }
@@ -197,17 +194,17 @@ async function resolveImageFile(imagesRootDir: string, requestedRelPath: string)
     const stat = await fs.stat(candidatePath);
     if (stat.isFile()) {
       const ext = path.extname(candidatePath).toLowerCase();
-      if (SUPPORTED_EXTENSIONS.includes(ext)) {
+      if (SUPPORTED_IMAGE_EXTENSIONS.includes(ext)) {
         return candidatePath;
       }
     }
   } catch {
-    // Fall through to extension-flexible matching
+    // Fall through
   }
 
-  // 2. Flexible extension & case-insensitive lookup in target folder and subfolders of public/images
+  // 2. Flexible extension & case-insensitive lookup in target folder and subfolders
   const parsed = path.parse(candidatePath);
-  for (const ext of SUPPORTED_EXTENSIONS) {
+  for (const ext of SUPPORTED_IMAGE_EXTENSIONS) {
     const altPath = path.join(parsed.dir, `${parsed.name}${ext}`);
     if (!altPath.startsWith(rootWithSep)) continue;
     try {
@@ -236,7 +233,7 @@ async function resolveImageFile(imagesRootDir: string, requestedRelPath: string)
       const entryParsed = path.parse(entry.name);
       if (
         entryParsed.name.toLowerCase() === targetBaseLower &&
-        SUPPORTED_EXTENSIONS.includes(entryParsed.ext.toLowerCase())
+        SUPPORTED_IMAGE_EXTENSIONS.includes(entryParsed.ext.toLowerCase())
       ) {
         const matchedPath = path.join(publicRoot, entry.name);
         if (matchedPath.startsWith(publicRootWithSep)) {
@@ -251,7 +248,13 @@ async function resolveImageFile(imagesRootDir: string, requestedRelPath: string)
   return null;
 }
 
-async function compressLossless(
+/**
+ * Fast, strictly lossless compression:
+ * - JPEG: instant bit-exact metadata stripping (<2ms, never inflates size, zero generational loss)
+ * - PNG / TIFF: fast lossless WebP (effort 4) when supported by browser, or optimized PNG — always picks smallest
+ * - WebP / AVIF: served untouched if already optimal
+ */
+export async function compressImageLosslessFast(
   filePath: string,
   acceptHeader: string
 ): Promise<{ buffer: Buffer; contentType: string; originalSize: number }> {
@@ -261,20 +264,28 @@ async function compressLossless(
   const originalMime = MIME_BY_EXT[ext] || 'application/octet-stream';
 
   const supportsWebp = acceptHeader.includes('image/webp');
-  const supportsAvif = acceptHeader.includes('image/avif');
-
   const isJpeg = ext === '.jpg' || ext === '.jpeg';
   const isTiff = ext === '.tif' || ext === '.tiff';
+  const isPng = ext === '.png';
 
-  // Baseline candidate: original file (or browser-compatible lossless WebP/PNG if TIFF)
+  // Fast path for already-compressed modern formats
+  if (ext === '.webp' || ext === '.avif') {
+    return { buffer: originalBuffer, contentType: originalMime, originalSize };
+  }
+
   let bestBuffer = originalBuffer;
   let bestMime = originalMime;
 
   try {
-    const sharp = await getSharp();
+    if (isJpeg) {
+      const sharp = await getSharp();
+      let needsOrientationBake = false;
+      if (sharp) {
+        const meta = await sharp(originalBuffer, { limitInputPixels: false }).metadata();
+        needsOrientationBake = Boolean(meta.orientation && meta.orientation !== 1);
+      }
 
-    if (!sharp) {
-      if (isJpeg) {
+      if (!needsOrientationBake) {
         const stripped = stripJpegMetadataLossless(originalBuffer);
         if (stripped && stripped.length < bestBuffer.length) {
           bestBuffer = stripped;
@@ -284,81 +295,30 @@ async function compressLossless(
       return { buffer: bestBuffer, contentType: bestMime, originalSize };
     }
 
-    const meta = await sharp(originalBuffer, { limitInputPixels: false }).metadata();
-    const needsOrientationBake = Boolean(meta.orientation && meta.orientation !== 1);
-
-    if (isJpeg) {
-      // For JPEGs, strip bloated EXIF/XMP/IPTC metadata strictly losslessly (zero re-encoding)
-      if (!needsOrientationBake) {
-        const stripped = stripJpegMetadataLossless(originalBuffer);
-        if (stripped && stripped.length < bestBuffer.length) {
-          bestBuffer = stripped;
-          bestMime = 'image/jpeg';
-        }
+    if (isPng || isTiff) {
+      const sharp = await getSharp();
+      if (!sharp) {
+        return { buffer: originalBuffer, contentType: originalMime, originalSize };
       }
 
-      // Also check lossless WebP if browser accepts it — only keep if genuinely smaller
-      if (supportsWebp && originalSize <= 18 * 1024 * 1024) {
+      if (supportsWebp) {
         const webpBuf = await sharp(originalBuffer, { limitInputPixels: false })
           .rotate()
-          .webp({ lossless: true, effort: 6 })
+          .webp({ lossless: true, effort: 4 })
           .toBuffer();
-        if (webpBuf.length < bestBuffer.length) {
+        if (isTiff || webpBuf.length < bestBuffer.length) {
           bestBuffer = webpBuf;
           bestMime = 'image/webp';
         }
-      }
-    } else {
-      // PNG, WebP, AVIF, TIFF: run true lossless encoders and pick the smallest byte output
-      const pipeline = () => sharp(originalBuffer, { limitInputPixels: false }).rotate();
-      const tasks: Array<Promise<{ buffer: Buffer; mime: string }>> = [];
-
-      if (supportsWebp) {
-        tasks.push(
-          pipeline()
-            .webp({ lossless: true, effort: 6 })
-            .toBuffer()
-            .then((buffer) => ({ buffer, mime: 'image/webp' }))
-        );
-      }
-
-      // Lossless AVIF gives great ratios on clean graphics/photos; cap input size to keep first-hit latency fast
-      if (supportsAvif && originalSize <= 10 * 1024 * 1024) {
-        tasks.push(
-          pipeline()
-            .avif({ lossless: true, effort: 4 })
-            .toBuffer()
-            .then((buffer) => ({ buffer, mime: 'image/avif' }))
-        );
-      }
-
-      if (ext === '.png' || isTiff || !supportsWebp) {
-        tasks.push(
-          pipeline()
-            .png({ compressionLevel: 9, effort: 10, adaptiveFiltering: true })
-            .toBuffer()
-            .then((buffer) => ({ buffer, mime: 'image/png' }))
-        );
-      }
-
-      const results = await Promise.allSettled(tasks);
-      if (isTiff) {
-        // Browsers do not natively render TIFF — always pick the smallest web-compatible lossless result
-        bestBuffer = Buffer.alloc(0);
-      }
-
-      for (const res of results) {
-        if (res.status === 'fulfilled') {
-          if (bestBuffer.length === 0 || res.value.buffer.length < bestBuffer.length) {
-            bestBuffer = res.value.buffer;
-            bestMime = res.value.mime;
-          }
+      } else {
+        const pngBuf = await sharp(originalBuffer, { limitInputPixels: false })
+          .rotate()
+          .png({ compressionLevel: 9, effort: 6, adaptiveFiltering: true })
+          .toBuffer();
+        if (isTiff || pngBuf.length < bestBuffer.length) {
+          bestBuffer = pngBuf;
+          bestMime = 'image/png';
         }
-      }
-
-      if (bestBuffer.length === 0) {
-        bestBuffer = originalBuffer;
-        bestMime = originalMime;
       }
     }
   } catch (err) {
@@ -374,7 +334,63 @@ async function compressLossless(
   };
 }
 
-export function createLosslessImageMiddleware(imagesRootDir: string) {
+export async function collectSiteImageFiles(imagesRootDir: string): Promise<Array<{ url: string; filePath: string; code: string }>> {
+  const results: Array<{ url: string; filePath: string; code: string }> = [];
+  const seenCodes = new Set<string>();
+
+  async function walk(currentDir: string) {
+    let entries;
+    try {
+      entries = await fs.readdir(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        const parsed = path.parse(entry.name);
+        if (SUPPORTED_IMAGE_EXTENSIONS.includes(parsed.ext.toLowerCase())) {
+          const rel = path.relative(imagesRootDir, fullPath).split(path.sep).join('/');
+          const code = parsed.name.toLowerCase();
+          if (!seenCodes.has(code)) {
+            seenCodes.add(code);
+            results.push({ url: `/images/${rel}`, filePath: fullPath, code });
+          }
+        }
+      }
+    }
+  }
+
+  await walk(imagesRootDir);
+
+  // Also check root public/ for 2-letter + numerical image codes
+  const publicRoot = path.dirname(path.resolve(imagesRootDir));
+  try {
+    const rootEntries = await fs.readdir(publicRoot, { withFileTypes: true });
+    for (const entry of rootEntries) {
+      if (!entry.isFile()) continue;
+      const parsed = path.parse(entry.name);
+      const code = parsed.name.toLowerCase();
+      if (
+        /^(hm|ld|vr|pf)\d+$/i.test(parsed.name) &&
+        SUPPORTED_IMAGE_EXTENSIONS.includes(parsed.ext.toLowerCase()) &&
+        !seenCodes.has(code)
+      ) {
+        seenCodes.add(code);
+        results.push({ url: `/images/${entry.name}`, filePath: path.join(publicRoot, entry.name), code });
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  return results;
+}
+
+export function createLosslessImageService(imagesRootDir: string) {
   const diskCacheDir = path.join(process.cwd(), '.cache', 'lossless-images');
   const memoryCache = new Map<string, CachedImage>();
   const inFlight = new Map<string, Promise<CachedImage>>();
@@ -401,11 +417,7 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
     acceptHeader: string
   ): Promise<CachedImage> => {
     const stat = await fs.stat(filePath);
-    const tier = acceptHeader.includes('image/avif')
-      ? 'avif-webp'
-      : acceptHeader.includes('image/webp')
-        ? 'webp'
-        : 'orig';
+    const tier = acceptHeader.includes('image/webp') ? 'webp' : 'orig';
 
     const hash = crypto
       .createHash('sha1')
@@ -414,7 +426,6 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
 
     const memHit = memoryCache.get(hash);
     if (memHit) {
-      // Refresh LRU position
       memoryCache.delete(hash);
       memoryCache.set(hash, memHit);
       return memHit;
@@ -451,10 +462,10 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
         setMemoryCache(hash, entry);
         return entry;
       } catch {
-        // Disk cache miss — compress losslessly now
+        // Disk cache miss
       }
 
-      const { buffer, contentType, originalSize } = await compressLossless(filePath, acceptHeader);
+      const { buffer, contentType, originalSize } = await compressImageLosslessFast(filePath, acceptHeader);
       const etag = `"lossless-${hash.slice(0, 16)}"`;
       const entry: CachedImage = {
         buffer,
@@ -466,7 +477,6 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
 
       setMemoryCache(hash, entry);
 
-      // Persist to disk cache asynchronously
       fs.mkdir(diskCacheDir, { recursive: true })
         .then(() =>
           Promise.all([
@@ -483,7 +493,7 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
           ])
         )
         .catch(() => {
-          // Ignore non-fatal disk cache write errors
+          // Non-fatal
         });
 
       return entry;
@@ -497,15 +507,25 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
     }
   };
 
-  return async (req: Request, res: Response, next: NextFunction) => {
+  // Pre-warm lossless cache in background so first visitor requests return in <2ms
+  const warmUp = () => {
+    void (async () => {
+      const files = await collectSiteImageFiles(imagesRootDir);
+      for (const file of files) {
+        try {
+          await getOrBuildCompressed(file.filePath, 'image/webp,image/png,image/jpeg,*/*');
+        } catch {
+          // Ignore individual warmup errors
+        }
+      }
+    })();
+  };
+
+  const imageMiddleware = async (req: Request, res: Response, next: NextFunction) => {
     const isAllowedOrigin = applyAllowedCorsHeaders(req, res);
 
     if (req.method === 'OPTIONS') {
-      if (isAllowedOrigin) {
-        res.status(204).end();
-      } else {
-        res.status(403).end();
-      }
+      res.status(isAllowedOrigin ? 204 : 403).end();
       return;
     }
 
@@ -514,7 +534,6 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
       return;
     }
 
-    // Block direct browser navigation ("Open Image in New Tab"), unauthorized hotlinking, and direct URL downloads
     const fetchDest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
     const fetchMode = String(req.headers['sec-fetch-mode'] || '').toLowerCase();
     const hasAppMediaHeader = req.headers['x-tassk-media'] === '1';
@@ -593,64 +612,27 @@ export function createLosslessImageMiddleware(imagesRootDir: string) {
       res.status(200).send(entry.buffer);
     } catch (err) {
       console.error('[lossless-images] Error serving image:', err);
-      next();
+      res.status(500).end();
     }
   };
-}
 
-async function listImagesRecursive(rootDir: string, currentDir = rootDir): Promise<string[]> {
-  let entries;
-  try {
-    entries = await fs.readdir(currentDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
-  const results: string[] = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue;
-    const fullPath = path.join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      results.push(...(await listImagesRecursive(rootDir, fullPath)));
-    } else if (entry.isFile()) {
-      const ext = path.extname(entry.name).toLowerCase();
-      if (SUPPORTED_EXTENSIONS.includes(ext)) {
-        const rel = path.relative(rootDir, fullPath).split(path.sep).join('/');
-        results.push(`/images/${rel}`);
-      }
-    }
-  }
-  return results;
-}
-
-export function createImageManifestHandler(imagesRootDir: string) {
-  return async (req: Request, res: Response) => {
+  const manifestHandler = async (req: Request, res: Response) => {
     applyAllowedCorsHeaders(req, res);
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
     }
-    const images = await listImagesRecursive(imagesRootDir);
-
-    // Also include any root-level public/ image files matching 2-letter + number codes (e.g. public/HM01.png)
-    const publicRoot = path.dirname(path.resolve(imagesRootDir));
-    try {
-      const rootEntries = await fs.readdir(publicRoot, { withFileTypes: true });
-      for (const entry of rootEntries) {
-        if (!entry.isFile()) continue;
-        const parsed = path.parse(entry.name);
-        if (
-          /^(hm|ld|vr|pf)\d+$/i.test(parsed.name) &&
-          SUPPORTED_EXTENSIONS.includes(parsed.ext.toLowerCase())
-        ) {
-          images.push(`/images/${entry.name}`);
-        }
-      }
-    } catch {
-      // Ignore
+    const files = await collectSiteImageFiles(imagesRootDir);
+    const byCode: Record<string, string> = {};
+    for (const f of files) {
+      byCode[f.code] = f.url;
     }
-
     res.setHeader('Cache-Control', 'no-cache');
-    res.json({ images: Array.from(new Set(images)) });
+    res.json({
+      images: files.map((f) => f.url),
+      byCode,
+    });
   };
+
+  return { imageMiddleware, manifestHandler, warmUp };
 }

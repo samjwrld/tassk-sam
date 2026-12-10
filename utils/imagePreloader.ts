@@ -2,27 +2,85 @@ import { PORTFOLIO, SITE_IMAGES, VERTICALS } from '../constants';
 
 export type ProtectedMediaSource = ImageBitmap | HTMLImageElement;
 
+interface ManifestPayload {
+  images?: string[];
+  byCode?: Record<string, string>;
+}
+
 const MEDIA_CACHE = new Map<string, ProtectedMediaSource>();
-const FAILED_URLS = new Set<string>();
 const IN_FLIGHT = new Map<string, Promise<ProtectedMediaSource | null>>();
 
+let manifestPromise: Promise<Map<string, string> | null> | null = null;
+let manifestByCode: Map<string, string> | null = null;
+
 function getBaseNameLower(urlPath: string): string {
-  const filename = urlPath.split('/').pop() || urlPath;
+  const clean = urlPath.split('?')[0].split('#')[0];
+  const filename = clean.split('/').pop() || clean;
   return filename.replace(/\.[^/.]+$/, '').toLowerCase();
 }
 
-const CONFIGURED_URL_BY_BASE = new Map<string, string>();
-[
+const ALL_CONFIGURED_URLS = [
   ...Object.values(SITE_IMAGES),
   ...VERTICALS.map((v) => v.image),
   ...PORTFOLIO.map((p) => p.image),
-].forEach((url) => {
-  if (url) {
-    CONFIGURED_URL_BY_BASE.set(getBaseNameLower(url), url);
-  }
-});
+].filter(Boolean);
 
-let hasManifestApi: boolean | null = null;
+async function fetchManifestFrom(endpoint: string): Promise<Map<string, string> | null> {
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2500);
+    const res = await fetch(endpoint, { signal: controller.signal, cache: 'no-cache' });
+    window.clearTimeout(timer);
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return null;
+    }
+
+    const data = (await res.json()) as ManifestPayload;
+    const map = new Map<string, string>();
+
+    if (data.byCode && typeof data.byCode === 'object') {
+      for (const [code, url] of Object.entries(data.byCode)) {
+        if (typeof url === 'string' && url) {
+          map.set(code.toLowerCase(), url);
+        }
+      }
+    }
+
+    if (Array.isArray(data.images)) {
+      for (const url of data.images) {
+        if (typeof url === 'string' && url) {
+          const code = getBaseNameLower(url);
+          if (!map.has(code)) {
+            map.set(code, url);
+          }
+        }
+      }
+    }
+
+    return map;
+  } catch {
+    return null;
+  }
+}
+
+async function ensureManifest(): Promise<Map<string, string> | null> {
+  if (manifestByCode !== null) return manifestByCode;
+  if (manifestPromise) return manifestPromise;
+
+  manifestPromise = (async () => {
+    // Try static build manifest first (works on both static hosts like tassk.co.in AND Express server.ts)
+    let result = await fetchManifestFrom('/images-manifest.json');
+    if (!result) {
+      result = await fetchManifestFrom('/api/images/manifest');
+    }
+    manifestByCode = result;
+    return result;
+  })();
+
+  return manifestPromise;
+}
 
 async function decodeBlobToMedia(blob: Blob): Promise<ProtectedMediaSource | null> {
   if (typeof window !== 'undefined' && typeof window.createImageBitmap === 'function') {
@@ -69,15 +127,6 @@ async function decodeBlobToMedia(blob: Blob): Promise<ProtectedMediaSource | nul
   });
 }
 
-export function getCachedProtectedImage(url?: string): ProtectedMediaSource | null {
-  if (!url) return null;
-  return MEDIA_CACHE.get(url) ?? null;
-}
-
-export function isImagePreloaded(url?: string): boolean {
-  return Boolean(url && MEDIA_CACHE.has(url));
-}
-
 async function fetchSingleProtectedBlob(url: string): Promise<Blob | null> {
   try {
     const res = await fetch(url, {
@@ -85,7 +134,7 @@ async function fetchSingleProtectedBlob(url: string): Promise<Blob | null> {
       credentials: 'same-origin',
       headers: {
         'X-Tassk-Media': '1',
-        Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*',
+        Accept: 'image/webp,image/png,image/jpeg,image/avif,*/*',
       },
     });
     if (!res.ok) return null;
@@ -97,126 +146,126 @@ async function fetchSingleProtectedBlob(url: string): Promise<Blob | null> {
   }
 }
 
+export function getCachedProtectedImage(url?: string): ProtectedMediaSource | null {
+  if (!url) return null;
+  return MEDIA_CACHE.get(getBaseNameLower(url)) ?? MEDIA_CACHE.get(url) ?? null;
+}
+
+export function isImagePreloaded(url?: string): boolean {
+  return Boolean(getCachedProtectedImage(url));
+}
+
 /**
- * Fetches a high-resolution lossless image via protected request headers
- * and decodes it in memory without attaching an <img src> URL to the DOM.
+ * Resolves the exact real URL from the site manifest (avoiding 404 storms for empty slots),
+ * fetches the lossless-compressed image with protected headers, and decodes it in RAM.
  */
 export async function loadProtectedImage(url: string): Promise<ProtectedMediaSource | null> {
-  const cached = MEDIA_CACHE.get(url);
+  const code = getBaseNameLower(url);
+  const cached = MEDIA_CACHE.get(code) ?? MEDIA_CACHE.get(url);
   if (cached) return cached;
-  if (FAILED_URLS.has(url)) return null;
 
-  const existing = IN_FLIGHT.get(url);
+  const existing = IN_FLIGHT.get(code);
   if (existing) return existing;
 
   const promise = (async () => {
     try {
-      let blob = await fetchSingleProtectedBlob(url);
+      const manifest = await ensureManifest();
 
-      // Static-host fallback: if the Express image resolver isn't running, try alternative extensions
-      if (!blob && hasManifestApi === false) {
-        const dotIdx = url.lastIndexOf('.');
-        const stem = dotIdx > 0 ? url.slice(0, dotIdx) : url;
-        const altExts = ['.png', '.webp', '.jpeg', '.JPG', '.PNG', '.avif'];
-        for (const ext of altExts) {
-          const altUrl = `${stem}${ext}`;
-          if (altUrl === url) continue;
-          blob = await fetchSingleProtectedBlob(altUrl);
-          if (blob) break;
+      // If manifest is present, skip unuploaded slots in 0ms (zero wasted 404 network requests!)
+      let targetUrl = url;
+      if (manifest) {
+        const resolved = manifest.get(code);
+        if (!resolved) {
+          return null;
         }
+        targetUrl = resolved;
       }
 
-      if (!blob) {
-        FAILED_URLS.add(url);
-        return null;
-      }
+      const blob = await fetchSingleProtectedBlob(targetUrl);
+      if (!blob) return null;
 
       const decoded = await decodeBlobToMedia(blob);
-      if (!decoded) {
-        FAILED_URLS.add(url);
-        return null;
-      }
+      if (!decoded) return null;
 
+      MEDIA_CACHE.set(code, decoded);
       MEDIA_CACHE.set(url, decoded);
+      MEDIA_CACHE.set(targetUrl, decoded);
       return decoded;
     } catch {
-      FAILED_URLS.add(url);
       return null;
     } finally {
-      IN_FLIGHT.delete(url);
+      IN_FLIGHT.delete(code);
     }
   })();
 
-  IN_FLIGHT.set(url, promise);
+  IN_FLIGHT.set(code, promise);
   return promise;
 }
 
+function getImagePriorityRank(code: string): number {
+  if (code.startsWith('hm')) return 0;
+  if (code.startsWith('vr')) return 1;
+  if (code.startsWith('ld')) return 2;
+  if (code.startsWith('pf')) {
+    const num = parseInt(code.slice(2), 10);
+    return !Number.isNaN(num) && num <= 6 ? 2 : 3;
+  }
+  return 3;
+}
+
+async function runPool(urls: string[], concurrency: number): Promise<void> {
+  if (urls.length === 0) return;
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(concurrency, urls.length) }, async () => {
+    while (cursor < urls.length) {
+      const nextUrl = urls[cursor++];
+      await loadProtectedImage(nextUrl);
+    }
+  });
+  await Promise.all(workers);
+}
+
 /**
- * Discovers all existing high-resolution site images from /api/images/manifest
- * and preloads + decodes their protected lossless versions into memory
- * alongside the initial website loading screen.
+ * Discovers all existing high-resolution site images from the manifest
+ * and preloads + decodes priority images WITH the initial loading screen
+ * before streaming remaining portfolio slides in the background.
  */
 export async function preloadSiteImages(options?: {
   timeoutMs?: number;
   concurrency?: number;
 }): Promise<void> {
-  const timeoutMs = options?.timeoutMs ?? 5500;
+  const timeoutMs = options?.timeoutMs ?? 7500;
   const concurrency = options?.concurrency ?? 6;
 
-  let urls: string[] = [];
-  try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 2000);
-    const res = await fetch('/api/images/manifest', { signal: controller.signal });
-    window.clearTimeout(timer);
-    const contentType = res.headers.get('content-type') || '';
-    if (res.ok && contentType.includes('application/json')) {
-      hasManifestApi = true;
-      const data = (await res.json()) as { images?: string[] };
-      if (Array.isArray(data.images)) {
-        urls = Array.from(
-          new Set(
-            data.images.map(
-              (manifestUrl) => CONFIGURED_URL_BY_BASE.get(getBaseNameLower(manifestUrl)) ?? manifestUrl
-            )
-          )
-        );
-      }
-    } else {
-      hasManifestApi = false;
-    }
-  } catch {
-    hasManifestApi = false;
-    return;
+  const manifest = await ensureManifest();
+
+  let urlsToLoad: string[] = [];
+  if (manifest) {
+    urlsToLoad = Array.from(new Set(manifest.values()));
+  } else {
+    // Fallback only if deployed without both static manifest and API manifest: probe primary slots
+    urlsToLoad = ALL_CONFIGURED_URLS.filter((u) => getImagePriorityRank(getBaseNameLower(u)) <= 2);
   }
 
-  if (urls.length === 0) return;
+  if (urlsToLoad.length === 0) return;
 
-  // Prioritize above-the-fold / primary page images first, then portfolio gallery items
-  const prioritized = [...urls].sort((a, b) => {
-    const rank = (u: string) => {
-      const lower = u.toLowerCase();
-      if (lower.includes('/hm')) return 0;
-      if (lower.includes('/vr')) return 1;
-      if (lower.includes('/ld')) return 2;
-      return 3;
-    };
-    return rank(a) - rank(b);
-  });
+  const sorted = [...urlsToLoad].sort(
+    (a, b) => getImagePriorityRank(getBaseNameLower(a)) - getImagePriorityRank(getBaseNameLower(b))
+  );
 
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(concurrency, prioritized.length) }, async () => {
-    while (cursor < prioritized.length) {
-      const nextUrl = prioritized[cursor++];
-      await loadProtectedImage(nextUrl);
-    }
-  });
+  const priorityUrls = sorted.filter((u) => getImagePriorityRank(getBaseNameLower(u)) <= 2);
+  const backgroundUrls = sorted.filter((u) => getImagePriorityRank(getBaseNameLower(u)) > 2);
 
-  // Never block the user past timeoutMs even if dozens of huge high-res photos are queued
+  // Wait for priority images to finish loading & decoding WITH the loading screen (capped safely at timeoutMs)
   await Promise.race([
-    Promise.all(workers),
+    runPool(priorityUrls, concurrency),
     new Promise<void>((resolve) => {
       window.setTimeout(resolve, timeoutMs);
     }),
   ]);
+
+  // Immediately stream any remaining portfolio slides in the background
+  if (backgroundUrls.length > 0) {
+    void runPool(backgroundUrls, Math.min(4, concurrency));
+  }
 }
