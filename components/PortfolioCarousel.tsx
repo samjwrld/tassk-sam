@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { PortfolioItem } from '../types';
 import ImageSlot from './ImageSlot';
+import { getCachedProtectedImage } from '../utils/imagePreloader';
 
 interface PortfolioCarouselProps {
   items: PortfolioItem[];
@@ -27,6 +28,11 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
   const [isTransitioning, setIsTransitioning] = useState<boolean>(true);
   const [isHovered, setIsHovered] = useState<boolean>(false);
   const [hoveredSlideIdx, setHoveredSlideIdx] = useState<number | null>(null);
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    h: typeof window !== 'undefined' ? window.innerHeight : 900,
+  }));
+  const [ratioBySrc, setRatioBySrc] = useState<Record<string, number>>({});
   const isSnappingRef = useRef<boolean>(false);
 
   const extendedItems = useMemo(() => {
@@ -36,9 +42,10 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
     return [...tailClones, ...items, ...headClones];
   }, [items, total, visibleCount]);
 
-  // Adjust visible slides cleanly on resize
+  // Adjust visible slides and spotlight viewport bounds cleanly on resize
   useEffect(() => {
     const handleResize = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
       const nextCount = getVisibleCount();
       setVisibleCount((prevCount) => {
         if (prevCount === nextCount) return prevCount;
@@ -126,6 +133,52 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
   const selectedItem = hoveredSlideIdx !== null ? extendedItems[hoveredSlideIdx] ?? null : null;
   const hasActiveHover = selectedItem !== null;
 
+  const handleSelectedDimensions = useCallback(
+    (dims: { width: number; height: number }) => {
+      if (!selectedItem?.image || dims.width < 1 || dims.height < 1) return;
+      const ratio = dims.width / dims.height;
+      setRatioBySrc((prev) =>
+        prev[selectedItem.image] === ratio ? prev : { ...prev, [selectedItem.image]: ratio }
+      );
+    },
+    [selectedItem?.image]
+  );
+
+  // Compute exact edge-to-edge spotlight dimensions matching the photo's natural aspect ratio (zero side bars, zero cropping)
+  const spotlightSize = useMemo(() => {
+    let ratio = 3 / 2;
+    if (selectedItem?.image) {
+      if (ratioBySrc[selectedItem.image]) {
+        ratio = ratioBySrc[selectedItem.image];
+      } else {
+        const cached = getCachedProtectedImage(selectedItem.image);
+        if (cached) {
+          const w = 'naturalWidth' in cached ? cached.naturalWidth : cached.width;
+          const h = 'naturalHeight' in cached ? cached.naturalHeight : cached.height;
+          if (w > 0 && h > 0) ratio = w / h;
+        }
+      }
+    }
+
+    const isMobile = viewport.w < 768;
+    const maxW = isMobile ? viewport.w * 0.88 : Math.min(viewport.w * 0.56, 860);
+    const maxH = isMobile ? viewport.h * 0.42 : Math.min(viewport.h * 0.52, 520);
+
+    let imgW = maxW;
+    let imgH = imgW / ratio;
+    if (imgH > maxH) {
+      imgH = maxH;
+      imgW = imgH * ratio;
+    }
+
+    const frameW = Math.max(imgW, Math.min(maxW, 340));
+    return {
+      frameW: Math.round(frameW),
+      imgW: Math.round(imgW),
+      imgH: Math.round(imgH),
+    };
+  }, [selectedItem?.image, ratioBySrc, viewport]);
+
   if (total === 0) return null;
 
   return (
@@ -175,22 +228,36 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
                   onMouseEnter={() => setHoveredSlideIdx(idx)}
                 >
                   <div
-                    className={`relative overflow-hidden w-full aspect-[16/10] rounded-sm cursor-pointer transition-all duration-500 ease-out ${
+                    className={`relative overflow-hidden w-full aspect-[3/2] rounded-sm cursor-pointer transition-all duration-500 ease-out ${
                       hasActiveHover
                         ? isSelected
-                          ? 'scale-[0.82] opacity-25 border border-emerald-500/40 bg-emerald-950'
-                          : 'scale-[0.76] opacity-40 border border-emerald-800/40 bg-emerald-950/90'
-                        : 'scale-100 opacity-100 border border-emerald-800/60 bg-emerald-950/60'
+                          ? 'scale-[0.86] opacity-25 border border-emerald-500/40 bg-emerald-950'
+                          : 'scale-[0.82] opacity-40 border border-emerald-800/40 bg-emerald-950/90'
+                        : 'scale-100 opacity-100 border border-emerald-800/60 hover:border-gold-500/60 bg-emerald-950/60 shadow-[0_12px_35px_-12px_rgba(0,0,0,0.65)]'
                     }`}
                   >
                     <ImageSlot
                       src={item.image}
                       alt={item.title}
                       placeholderLabel={`PF${String(item.id).padStart(2, '0')}`}
-                      className={`w-full h-full object-cover transition-all duration-700 ease-out grayscale ${
-                        hasActiveHover ? 'brightness-50 blur-[1.5px]' : ''
+                      className={`w-full h-full object-cover transition-all duration-700 ease-out ${
+                        hasActiveHover ? 'brightness-50 blur-[1.5px]' : 'brightness-95'
                       }`}
                     />
+
+                    {/* Subtle Bottom Title Hint on Scrolling Cards */}
+                    <div
+                      className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-emerald-950/85 via-emerald-950/35 to-transparent px-4 py-3 transition-opacity duration-300 pointer-events-none ${
+                        hasActiveHover ? 'opacity-0' : 'opacity-100'
+                      }`}
+                    >
+                      <span className="text-[10px] uppercase tracking-[0.28em] text-gold-400/90 font-semibold block">
+                        Event {String(item.id).padStart(2, '0')}
+                      </span>
+                      <p className="text-sm font-serif font-semibold text-white truncate">
+                        {item.title}
+                      </p>
+                    </div>
 
                     {/* Emerald-Green Silhouette Veil Over Background Cards */}
                     <div
@@ -210,29 +277,36 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
           </div>
         </div>
 
-        {/* Enlarged Selected Image Spotlight — Full Clear Unobstructed View */}
+        {/* Enlarged Selected Image Spotlight — Hugs Exact Photo Aspect Ratio Edge-to-Edge */}
         <div
           className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-40 transition-all duration-500 ease-out ${
             hasActiveHover
               ? 'opacity-100 scale-100'
-              : 'opacity-0 scale-90'
+              : 'opacity-0 scale-95'
           }`}
         >
           {selectedItem && (
-            <div className="relative w-[88vw] md:w-[52vw] max-w-4xl flex flex-col overflow-hidden rounded-sm border border-gold-400/90 bg-[#011c16] shadow-[0_30px_90px_-12px_rgba(16,185,129,0.55),0_0_45px_rgba(197,160,89,0.3)]">
-              {/* Unobstructed Full Image Stage (No Dark Overlay, No Cropping) */}
-              <div className="relative w-full h-[36vh] md:h-[46vh] bg-[#011c16]">
+            <div
+              style={{ width: `${spotlightSize.frameW}px` }}
+              className="relative flex flex-col overflow-hidden rounded-sm border border-gold-400/90 bg-[#011c16] shadow-[0_30px_90px_-12px_rgba(16,185,129,0.55),0_0_45px_rgba(197,160,89,0.3)]"
+            >
+              {/* Exact Edge-to-Edge Uncropped Photo Stage */}
+              <div
+                style={{ width: `${spotlightSize.frameW}px`, height: `${spotlightSize.imgH}px` }}
+                className="relative bg-[#011c16] flex items-center justify-center"
+              >
                 <ImageSlot
                   src={selectedItem.image}
                   alt={selectedItem.title}
                   placeholderLabel={`PF${String(selectedItem.id).padStart(2, '0')}`}
                   fit="contain"
-                  className="w-full h-full grayscale-0"
+                  onMediaDimensions={handleSelectedDimensions}
+                  className="w-full h-full"
                 />
               </div>
 
               {/* Clean Caption Bar Below the Image */}
-              <div className="bg-emerald-950/95 border-t border-gold-500/25 px-5 py-3.5 md:px-7 md:py-4 flex flex-col gap-1">
+              <div className="bg-emerald-950/95 border-t border-gold-500/25 px-5 py-3.5 md:px-6 md:py-4 flex flex-col gap-1">
                 <div className="flex items-baseline justify-between gap-4 flex-wrap">
                   <h3 className="text-lg md:text-2xl font-serif font-bold text-white leading-tight">
                     {selectedItem.title}

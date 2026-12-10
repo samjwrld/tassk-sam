@@ -15,6 +15,7 @@ interface ImageSlotProps {
   variant?: 'default' | 'avatar' | 'background';
   priority?: boolean;
   fit?: 'cover' | 'contain';
+  onMediaDimensions?: (dims: { width: number; height: number }) => void;
 }
 
 function getSourceDimensions(source: ProtectedMediaSource): { width: number; height: number } {
@@ -32,6 +33,7 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
   placeholderLabel,
   variant = 'default',
   fit = 'cover',
+  onMediaDimensions,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -62,6 +64,14 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
     };
   }, [src]);
 
+  useEffect(() => {
+    if (!media || !onMediaDimensions) return;
+    const dims = getSourceDimensions(media);
+    if (dims.width > 0 && dims.height > 0) {
+      onMediaDimensions(dims);
+    }
+  }, [media, onMediaDimensions]);
+
   const drawMedia = useCallback(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -75,7 +85,7 @@ const ImageSlot: React.FC<ImageSlotProps> = ({
     const cssH = container.clientHeight || Math.round(rect.height) || container.parentElement?.clientHeight || 0;
     if (cssW < 1 || cssH < 1) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const targetW = Math.max(1, Math.round(cssW * dpr));
     const targetH = Math.max(1, Math.round(cssH * dpr));
 
