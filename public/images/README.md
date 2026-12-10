@@ -25,4 +25,4 @@ Drop your image files directly into `public/images/` using the matching 2-letter
 - `public/images/VR04.jpg` — Tassk Digital Innovations
 
 ### Portfolio Carousel (`PF`)
-- `public/images/PF01.jpg` through `public/images/PF30.jpg` — Portfolio events 01 to 30
+- `public/images/PF01.jpg` through `public/images/PF30.jpg` — 30 alternating slots: odd codes (`PF01`, `PF03`, ... `PF29`) are **Portrait (3:4)** and even codes (`PF02`, `PF04`, ... `PF30`) are **Landscape (3:2)**

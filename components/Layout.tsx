@@ -1,6 +1,6 @@
 import React, { useState, useEffect, Suspense, useCallback } from 'react';
 import { useLocation, Outlet, Link, useNavigate } from 'react-router-dom';
-import { Menu, X, Linkedin, Instagram, Twitter, Phone, ArrowRight } from 'lucide-react';
+import { Menu, X, Linkedin, Instagram, Phone, ArrowRight } from 'lucide-react';
 import { BRAND_NAME, NAV_ITEMS } from '../constants';
 import { Loading } from './Loading';
 import IntroSplash from './IntroSplash';
@@ -16,7 +16,10 @@ export const Layout: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const [mousePosition, setMousePosition] = useState({ x: 0, y: 0 });
-  const [footerInfo, setFooterInfo] = useState<{ text: string; url: string } | null>(null);
+  const [footerInfo, setFooterInfo] = useState<{ text: string; url: string }>({
+    text: 'Hand Crafted by BoldBlank',
+    url: 'https://boldblank.com',
+  });
 
   const handleIntroComplete = useCallback(() => {
     setShowIntro(false);
@@ -54,9 +57,19 @@ export const Layout: React.FC = () => {
 
   useEffect(() => {
     fetch('/api/footer')
-      .then(res => res.json())
-      .then(data => setFooterInfo(data))
-      .catch(err => console.error('Error fetching footer:', err));
+      .then((res) => {
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) return null;
+        return res.json();
+      })
+      .then((data) => {
+        if (data && typeof data.url === 'string' && data.url) {
+          setFooterInfo(data);
+        }
+      })
+      .catch(() => {
+        // Keep default BoldBlank credit on static hosts where /api/footer is absent
+      });
   }, []);
 
   useEffect(() => {
@@ -423,9 +436,24 @@ export const Layout: React.FC = () => {
              }`}
              style={{ transitionDelay: '640ms' }}
           >
-             <a href="#" className="text-stone-400 hover:text-gold-400 transition-colors"><Linkedin size={20} /></a>
-             <a href="#" className="text-stone-400 hover:text-gold-400 transition-colors"><Instagram size={20} /></a>
-             <a href="#" className="text-stone-400 hover:text-gold-400 transition-colors"><Twitter size={20} /></a>
+             <a
+               href="https://www.linkedin.com/company/the-art-of-ssk-private-limited/"
+               target="_blank"
+               rel="noopener noreferrer"
+               aria-label="Tassk on LinkedIn"
+               className="text-stone-400 hover:text-gold-400 transition-colors"
+             >
+               <Linkedin size={20} />
+             </a>
+             <a
+               href="https://www.instagram.com/tassk.co.in?dmpr=NmRqOWE2ZTd5YjJ0"
+               target="_blank"
+               rel="noopener noreferrer"
+               aria-label="Tassk on Instagram"
+               className="text-stone-400 hover:text-gold-400 transition-colors"
+             >
+               <Instagram size={20} />
+             </a>
           </div>
          </nav>
       </div>
@@ -449,9 +477,24 @@ export const Layout: React.FC = () => {
               Where disciplined execution meets artistic thinking. Bridging global standards with Indian emotion.
             </p>
             <div className="flex space-x-4">
-              <a href="#" className="text-stone-400 hover:text-gold-400 transition-colors"><Linkedin size={20} /></a>
-              <a href="#" className="text-stone-400 hover:text-gold-400 transition-colors"><Instagram size={20} /></a>
-              <a href="#" className="text-stone-400 hover:text-gold-400 transition-colors"><Twitter size={20} /></a>
+              <a
+                href="https://www.linkedin.com/company/the-art-of-ssk-private-limited/"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Tassk on LinkedIn"
+                className="text-stone-400 hover:text-gold-400 transition-colors"
+              >
+                <Linkedin size={20} />
+              </a>
+              <a
+                href="https://www.instagram.com/tassk.co.in?dmpr=NmRqOWE2ZTd5YjJ0"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Tassk on Instagram"
+                className="text-stone-400 hover:text-gold-400 transition-colors"
+              >
+                <Instagram size={20} />
+              </a>
             </div>
           </div>
 
@@ -493,24 +536,25 @@ export const Layout: React.FC = () => {
         <div className="container mx-auto px-6 md:px-12 mt-16 pt-8 border-t border-emerald-900 text-center md:text-left flex flex-col md:flex-row justify-between text-stone-500 text-xs">
           <div>
             <p>&copy; {new Date().getFullYear()} taSsk&gt;. All rights reserved.</p>
-            {footerInfo && (
-              <div className="mt-4 flex items-center justify-center md:justify-start gap-2">
-                <span className="text-stone-500 text-[10px] uppercase tracking-[0.2em]">Hand Crafted by</span>
-                <a 
-                  href={footerInfo.url} 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
-                  className="group relative inline-block"
+            <div className="mt-4 flex flex-wrap items-center justify-center md:justify-start gap-2.5">
+              <span className="text-stone-400 text-[11px] uppercase tracking-[0.2em]">Hand Crafted by</span>
+              <a 
+                href={footerInfo.url} 
+                target="_blank" 
+                rel="noopener noreferrer" 
+                className="group relative inline-flex items-center transition-all duration-300"
+              >
+                <span
+                  className="text-xs uppercase tracking-[0.24em] font-extrabold text-metallic-gold relative z-10 transition-all duration-300 group-hover:brightness-125"
+                  style={{ filter: 'drop-shadow(0 0 8px rgba(212, 175, 55, 0.55))' }}
                 >
-                  <span className="text-[10px] uppercase tracking-[0.2em] font-bold text-gold-500 group-hover:text-gold-400 transition-colors duration-500 relative z-10">
-                    BoldBlank
-                  </span>
-                  <span className="absolute -bottom-0.5 -right-1 text-[14px] font-black text-white/[0.03] select-none pointer-events-none transition-all duration-700 group-hover:text-gold-500/5">
-                    boldblank.com
-                  </span>
-                </a>
-              </div>
-            )}
+                  BoldBlank
+                </span>
+                <span className="absolute -bottom-0.5 -right-1 text-[14px] font-black text-white/[0.03] select-none pointer-events-none transition-all duration-700 group-hover:text-gold-500/5">
+                  boldblank.com
+                </span>
+              </a>
+            </div>
           </div>
           <div className="space-x-6 mt-4 md:mt-0">
             <a href="#" className="hover:text-stone-300">Privacy Policy</a>

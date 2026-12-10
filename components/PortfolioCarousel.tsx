@@ -144,9 +144,12 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
     [selectedItem?.image]
   );
 
+  const isPortraitItem = (item: PortfolioItem) => Number(item.id) % 2 === 1;
+
   // Compute exact edge-to-edge spotlight dimensions matching the photo's natural aspect ratio (zero side bars, zero cropping)
   const spotlightSize = useMemo(() => {
-    let ratio = 3 / 2;
+    const defaultRatio = selectedItem && isPortraitItem(selectedItem) ? 3 / 4 : 3 / 2;
+    let ratio = defaultRatio;
     if (selectedItem?.image) {
       if (ratioBySrc[selectedItem.image]) {
         ratio = ratioBySrc[selectedItem.image];
@@ -161,8 +164,8 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
     }
 
     const isMobile = viewport.w < 768;
-    const maxW = isMobile ? viewport.w * 0.88 : Math.min(viewport.w * 0.56, 860);
-    const maxH = isMobile ? viewport.h * 0.42 : Math.min(viewport.h * 0.52, 520);
+    const maxW = isMobile ? viewport.w * 0.88 : Math.min(viewport.w * 0.58, 880);
+    const maxH = isMobile ? viewport.h * 0.56 : Math.min(viewport.h * 0.66, 600);
 
     let imgW = maxW;
     let imgH = imgW / ratio;
@@ -171,13 +174,12 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
       imgW = imgH * ratio;
     }
 
-    const frameW = Math.max(imgW, Math.min(maxW, 340));
     return {
-      frameW: Math.round(frameW),
+      frameW: Math.round(imgW),
       imgW: Math.round(imgW),
       imgH: Math.round(imgH),
     };
-  }, [selectedItem?.image, ratioBySrc, viewport]);
+  }, [selectedItem, ratioBySrc, viewport]);
 
   if (total === 0) return null;
 
@@ -208,27 +210,32 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
           }}
         />
 
-        {/* Carousel Track (shrinks into emerald-green silhouettes when any image is hovered) */}
+        {/* Carousel Track — Alternating Portrait (3:4) & Landscape (3:2) Frames */}
         <div className="relative z-10 overflow-hidden -mx-3 py-4">
           <div
-            className={`flex items-center ${isTransitioning ? 'transition-transform duration-[650ms] ease-in-out' : 'transition-none'}`}
+            className={`flex items-center min-h-[360px] md:min-h-[410px] ${isTransitioning ? 'transition-transform duration-[650ms] ease-in-out' : 'transition-none'}`}
             style={{
               transform: `translate3d(-${(trackIndex * 100) / visibleCount}%, 0, 0)`,
             }}
           >
             {extendedItems.map((item, idx) => {
               const isSelected = hoveredSlideIdx === idx;
+              const isPortrait = isPortraitItem(item);
 
               return (
                 <div
                   key={`${item.id}-${idx}`}
                   data-cursor="view"
-                  className="flex-shrink-0 px-3"
+                  className="flex-shrink-0 px-3 flex items-center justify-center"
                   style={{ width: `${100 / visibleCount}%` }}
                   onMouseEnter={() => setHoveredSlideIdx(idx)}
                 >
                   <div
-                    className={`relative overflow-hidden w-full aspect-[3/2] rounded-sm cursor-pointer transition-all duration-500 ease-out ${
+                    className={`relative overflow-hidden rounded-sm cursor-pointer transition-all duration-500 ease-out ${
+                      isPortrait
+                        ? 'w-[74%] max-w-[295px] mx-auto aspect-[3/4]'
+                        : 'w-full aspect-[3/2]'
+                    } ${
                       hasActiveHover
                         ? isSelected
                           ? 'scale-[0.86] opacity-25 border border-emerald-500/40 bg-emerald-950'
@@ -244,20 +251,6 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
                         hasActiveHover ? 'brightness-50 blur-[1.5px]' : 'brightness-95'
                       }`}
                     />
-
-                    {/* Subtle Bottom Title Hint on Scrolling Cards */}
-                    <div
-                      className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-emerald-950/85 via-emerald-950/35 to-transparent px-4 py-3 transition-opacity duration-300 pointer-events-none ${
-                        hasActiveHover ? 'opacity-0' : 'opacity-100'
-                      }`}
-                    >
-                      <span className="text-[10px] uppercase tracking-[0.28em] text-gold-400/90 font-semibold block">
-                        Event {String(item.id).padStart(2, '0')}
-                      </span>
-                      <p className="text-sm font-serif font-semibold text-white truncate">
-                        {item.title}
-                      </p>
-                    </div>
 
                     {/* Emerald-Green Silhouette Veil Over Background Cards */}
                     <div
@@ -277,7 +270,7 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
           </div>
         </div>
 
-        {/* Enlarged Selected Image Spotlight — Hugs Exact Photo Aspect Ratio Edge-to-Edge */}
+        {/* Enlarged Selected Image Spotlight — Pure Edge-to-Edge Framed Photo */}
         <div
           className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-40 transition-all duration-500 ease-out ${
             hasActiveHover
@@ -287,38 +280,17 @@ const PortfolioCarousel: React.FC<PortfolioCarouselProps> = ({
         >
           {selectedItem && (
             <div
-              style={{ width: `${spotlightSize.frameW}px` }}
-              className="relative flex flex-col overflow-hidden rounded-sm border border-gold-400/90 bg-[#011c16] shadow-[0_30px_90px_-12px_rgba(16,185,129,0.55),0_0_45px_rgba(197,160,89,0.3)]"
+              style={{ width: `${spotlightSize.frameW}px`, height: `${spotlightSize.imgH}px` }}
+              className="relative overflow-hidden rounded-sm border border-gold-400/90 bg-[#011c16] shadow-[0_30px_90px_-12px_rgba(16,185,129,0.55),0_0_45px_rgba(197,160,89,0.3)]"
             >
-              {/* Exact Edge-to-Edge Uncropped Photo Stage */}
-              <div
-                style={{ width: `${spotlightSize.frameW}px`, height: `${spotlightSize.imgH}px` }}
-                className="relative bg-[#011c16] flex items-center justify-center"
-              >
-                <ImageSlot
-                  src={selectedItem.image}
-                  alt={selectedItem.title}
-                  placeholderLabel={`PF${String(selectedItem.id).padStart(2, '0')}`}
-                  fit="contain"
-                  onMediaDimensions={handleSelectedDimensions}
-                  className="w-full h-full"
-                />
-              </div>
-
-              {/* Clean Caption Bar Below the Image */}
-              <div className="bg-emerald-950/95 border-t border-gold-500/25 px-5 py-3.5 md:px-6 md:py-4 flex flex-col gap-1">
-                <div className="flex items-baseline justify-between gap-4 flex-wrap">
-                  <h3 className="text-lg md:text-2xl font-serif font-bold text-white leading-tight">
-                    {selectedItem.title}
-                  </h3>
-                  <span className="text-[10px] uppercase tracking-[0.35em] text-gold-400 font-bold">
-                    Event {String(selectedItem.id).padStart(2, '0')}
-                  </span>
-                </div>
-                <p className="text-stone-300 text-xs md:text-sm font-light leading-relaxed">
-                  {selectedItem.description}
-                </p>
-              </div>
+              <ImageSlot
+                src={selectedItem.image}
+                alt={selectedItem.title}
+                placeholderLabel={`PF${String(selectedItem.id).padStart(2, '0')}`}
+                fit="contain"
+                onMediaDimensions={handleSelectedDimensions}
+                className="w-full h-full"
+              />
             </div>
           )}
         </div>
